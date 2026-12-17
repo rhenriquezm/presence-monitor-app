@@ -1,0 +1,77 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e 'pi[dev]'
+      - run: pytest
+        working-directory: pi
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - run: npm run build
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-dist
+          path: app/dist
+
+  deploy:
+    # Se activa creando la variable DEPLOY_ENABLED=true cuando la Pi esté lista.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency: deploy
+    env:
+      PI_HOST: ${{ secrets.PI_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-dist
+          path: app/dist
+      - uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+      - name: Configurar SSH
+        env:
+          SSH_KEY: ${{ secrets.PI_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PI_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519)
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Copiar a la Pi
+        run: |
+          rsync -rlz --delete --exclude .env --exclude '__pycache__' --exclude '*.egg-info' \
+            --exclude .venv --exclude .pytest_cache --exclude '*.db*' \
+            pi/ "deploy@$PI_HOST:/opt/presence/pi/"
+          rsync -rlz --delete app/dist/ "deploy@$PI_HOST:/opt/presence/app/dist/"
+      - name: Instalar y reiniciar
+        run: |
+          ssh "deploy@$PI_HOST" '/opt/presence/venv/bin/pip install -q -e "/opt/presence/pi[pi]" && sudo /usr/bin/systemctl restart presence'
+      - name: Comprobar /status
+        env:
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          PI_URL: ${{ secrets.PI_URL }}
+        run: |
+          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors \
+            -H "Authorization: Bearer $API_TOKEN" "$PI_URL/status" | tee status.json
+          grep -q '"sensor_ok":true' status.json

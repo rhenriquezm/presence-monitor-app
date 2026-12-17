@@ -1,0 +1,27 @@
+[Unit]
+Description=Monitor de presencia
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=presence
+SupplementaryGroups=gpio
+WorkingDirectory=/opt/presence/pi
+# Solo local: el acceso desde fuera entra por `tailscale serve`.
+ExecStart=/opt/presence/venv/bin/uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8000
+# /var/lib/presence para la base y /run/presence para los archivos de lgpio.
+StateDirectory=presence
+RuntimeDirectory=presence
+Environment=DB_PATH=/var/lib/presence/presence.db
+Environment=LG_WD=/run/presence
+Environment=GPIOZERO_PIN_FACTORY=lgpio
+# Los secretos salen de /opt/presence/pi/.env (lo lee la app).
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
